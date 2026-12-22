@@ -858,7 +858,7 @@ function renderLista(){
   <div class="pageHead"><h1>Colaboradores</h1>
     <div class="headRight">
       <div class="seg"><button class="${vista==='cards'?'on':''}" data-acao="vista" data-v="cards">${ico('grid',14)}Cards</button><button class="${vista==='lista'?'on':''}" data-acao="vista" data-v="lista">${ico('list',14)}Lista</button></div>
-      ${ehAdmin()?`<button class="btn pri" data-acao="novo">${ico('plus',15)}Novo colaborador</button>`:''}
+      <button class="btn" data-acao="exportarCSV" data-tipo="lista">${ico('archive',15)}Exportar lista (CSV)</button>${ehAdmin()?`<button class="btn pri" data-acao="novo">${ico('plus',15)}Novo colaborador</button>`:''}
     </div></div>
   <div class="stats">
     <button class="stat ${filtro.situacao==='ativos'&&!filtro.exame?'on':''}" data-acao="stat" data-s="ativos"><span class="n">${at.length}</span><span class="l"><i class="dot" style="background:var(--green)"></i>Ativos</span></button>
@@ -1257,6 +1257,7 @@ async function abrirBackup(){
   <div class="bkStatus"><p><b>Última exportação de dados:</b> ${ult?fmtDataHora(ult):'nunca'}</p>
     <p class="tiny">O plano gratuito não faz backup automático. Exporte com frequência e guarde os arquivos fora deste computador (pen drive, HD externo ou outro local seguro).</p></div>
   <div class="acoes esq" style="margin:0 0 10px"><button class="btn pri" data-acao="exportarDados">Exportar dados (arquivo criptografado)</button><button class="btn" data-acao="exportarDocs">Exportar documentos (para uma pasta)</button></div>
+  <div class="acoes esq" style="margin:0 0 10px"><button class="btn" data-acao="exportarCSV" data-tipo="completo">Exportar planilha de colaboradores (CSV completo)</button></div>
   <div class="acoes esq" style="margin:0 0 10px"><button class="btn" data-acao="restaurar">Migrar do app antigo / restaurar uma exportação…</button></div>
   <p class="tiny">A exportação de dados é protegida por uma senha que você escolhe (a mesma proteção do app antigo). Os ZIPs dos documentos são copiados como estão: guarde a pasta em local protegido. Para restaurar, use "Migrar do app antigo / restaurar uma exportação"; documentos são reenviados pela aba Documentação.</p>
   <div class="acoes"><button class="btn" data-acao="fecharModal">Fechar</button></div>`);
@@ -1532,7 +1533,7 @@ async function salvarPolitica(){
 
 /* ================= registro de atividades ================= */
 const ROT_AUD={insert:'Criou',update:'Alterou',delete:'Excluiu',download_documento:'Baixou documento',leitura_dados_sensiveis:'Viu dados protegidos',leitura_dados_sensiveis_lote:'Viu dados protegidos (todos)',
-  alterou_dados_sensiveis:'Alterou dados protegidos',importacao:'Importou dados',exportacao_dados:'Exportou dados',criou_usuario:'Criou usuário',redefiniu_senha:'Redefiniu senha'};
+  alterou_dados_sensiveis:'Alterou dados protegidos',importacao:'Importou dados',exportacao_csv_lista:'Exportou lista (CSV)',exportacao_csv_completo:'Exportou planilha completa (CSV)',exportacao_dados:'Exportou dados',criou_usuario:'Criou usuário',redefiniu_senha:'Redefiniu senha'};
 const ROT_TAB={colaboradores:'colaborador',beneficios:'benefício',ferias:'férias',ocorrencias:'ocorrência',carreira:'carreira',exames:'exame',documentos:'documento',perfis:'usuário',vinculos_usuario:'vínculo',obras:'obra',regionais:'regional',departamentos:'departamento',fotos:'foto',config:'configuração',colaboradores_sensiveis:''};
 async function abrirAuditoria(){
   if(!ehAdmin())return;
@@ -1545,6 +1546,53 @@ async function abrirAuditoria(){
   <div class="tabelaWrap mapWrap"><table class="tab"><thead><tr><th>Quando</th><th>Quem</th><th>Ação</th><th>Sobre</th><th>Detalhe</th></tr></thead><tbody>
   ${data.map(a=>`<tr><td class="nowrap" style="text-align:left">${fmtDataHora(a.em)}</td><td>${esc(a.usuario_nome||'sistema')}</td><td>${esc(ROT_AUD[a.acao]||a.acao)}${ROT_TAB[a.tabela]?' ('+ROT_TAB[a.tabela]+')':''}</td><td>${esc(nomeCol(a.colaborador_id))}</td><td class="ex" title="${esc(resumo(a))}">${esc(resumo(a))}</td></tr>`).join('')}
   </tbody></table></div><div class="acoes"><button class="btn" data-acao="fecharModal">Fechar</button></div>`,true);
+}
+
+/* ================= exportar planilha (CSV) ================= */
+function csvCel(v,texto){
+  let s=v==null?'':String(v);
+  if(texto&&/^0\d+$/.test(s))return '"=""'+s+'"""';           // mantém zeros à esquerda no Excel
+  if(/^[=+\-@\t\r]/.test(s)&&!/^-?\d+([.,]\d+)?$/.test(s))s="'"+s; // evita fórmulas injetadas
+  return /[;"\n\r]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s;
+}
+const ultimoExame=c=>[...c.exames].filter(e=>e.data||e.validade).sort((a,b)=>(b.data||'').localeCompare(a.data||''))[0]||null;
+const situacaoCSV=c=>ativo(c)?'Ativo':'Desligado';
+async function exportarCSV(tipo){
+  const completo=tipo==='completo';
+  if(completo&&!ehAdmin())return toast('Somente o Administrador exporta a planilha completa','erro');
+  if(completo&&!(await confirmar('Exportar planilha completa?','O arquivo CSV <b>não é criptografado</b> e conterá CPF, PIS, dados bancários, salário e filhos de <b>todos</b> os colaboradores. Guarde em local protegido e apague quando não precisar mais. A exportação fica registrada.','Exportar')))return;
+  try{
+    let lista;
+    if(completo){await carregarSensTodos();lista=[...estado.colaboradores];}
+    else lista=estado.colaboradores.filter(passa);
+    if(!lista.length)return toast('Não há colaboradores para exportar','erro');
+    lista.sort((a,b)=>(a.nome||'').localeCompare(b.nome||'','pt-BR'));
+    let cab,linha;
+    if(completo){
+      cab=['Nome completo','CPF','Data de nascimento','Naturalidade','PIS','Nome da mãe','Nome do pai','Endereço','Telefone','Telefone de recado',
+        'Banco','Agência','Conta','Tipo de conta','Chave PIX','Data de admissão','Data de desligamento','Situação','Tempo de empresa','Função','Obra','Regional','Departamento','Salário',
+        ...TIPOS_BEN,'Outros benefícios','Total de benefícios','Filhos','Observações','Tipo de exame','Data do exame','Validade do exame','Resultado do exame','Situação do exame'];
+      linha=c=>{
+        const ex=ultimoExame(c),se=statusExames(c);
+        const ben=t=>{const b=c.beneficios.find(x=>norm(x.tipo)===norm(t));return b?((b.valor!==''&&b.valor!=null)?fmtMoedaInput(b.valor):'Sim'):'';};
+        const outros=c.beneficios.filter(b=>b.tipo&&!TIPOS_BEN.some(t=>norm(t)===norm(b.tipo))).map(b=>b.tipo+((b.valor!==''&&b.valor!=null)?': '+fmtMoedaInput(b.valor):'')).join(' | ');
+        const b=c.banco||{};
+        return [[c.nome],[c.cpf],[fmtData(c.nascimento)],[c.naturalidade],[c.pis],[c.mae],[c.pai],[c.endereco],[c.telefone],[c.telRecado],
+          [b.banco],[b.agencia,1],[b.conta,1],[b.tipo],[b.pix],[fmtData(c.admissao)],[fmtData(c.desligamento)],[situacaoCSV(c)],[tempoEmpresa(c)],[c.funcao],[c.obra],[c.regional],[c.departamento],
+          [c.salario!==''&&c.salario!=null?fmtMoedaInput(c.salario):''],...TIPOS_BEN.map(t=>[ben(t)]),[outros],[c.beneficios.length?totalBenef(c):''],
+          [(c.filhos||[]).map(f=>f.nome+(f.nascimento?' ('+fmtData(f.nascimento)+')':'')).join(' | ')],[c.obs],
+          [ex?ex.tipo:''],[ex?fmtData(ex.data):''],[ex?fmtData(ex.validade):''],[ex?ex.resultado:''],[ex&&ativo(c)?se.txt:'']];};
+    }else{
+      cab=['Nome completo','Função','Obra','Regional','Departamento','Data de admissão','Data de desligamento','Situação','Tempo de empresa','Telefone','Tipo de exame','Data do exame','Validade do exame','Resultado do exame','Situação do exame'];
+      linha=c=>{const ex=ultimoExame(c),se=statusExames(c);
+        return [[c.nome],[c.funcao],[c.obra],[c.regional],[c.departamento],[fmtData(c.admissao)],[fmtData(c.desligamento)],[situacaoCSV(c)],[tempoEmpresa(c)],[c.telefone],
+          [ex?ex.tipo:''],[ex?fmtData(ex.data):''],[ex?fmtData(ex.validade):''],[ex?ex.resultado:''],[ex&&ativo(c)?se.txt:'']];};
+    }
+    const linhas=[cab.map(h=>csvCel(h)).join(';'),...lista.map(c=>linha(c).map(([v,t])=>csvCel(v,t)).join(';'))];
+    baixar(`colaboradores_${completo?'completo':'lista'}_${carimbo()}.csv`,'\ufeff'+linhas.join('\r\n'),'text/csv;charset=utf-8');
+    try{await sb.rpc('rh_registrar_exportacao_csv',{p_tipo:tipo,p_qtd:lista.length});}catch{}
+    toast(`Planilha gerada com ${lista.length} colaborador(es)`);
+  }catch(e){console.error(e);toast('Falha ao gerar a planilha: '+e.message,'erro');}
 }
 $('#arqRestaurar').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';if(f)restaurarArquivo(f);});
 
@@ -1847,6 +1895,7 @@ document.addEventListener('click',async e=>{
     case 'backup':abrirBackup();break;
     case 'exportarDados':exportarDados();break;
     case 'exportarDocs':exportarDocs();break;
+    case 'exportarCSV':exportarCSV(a.dataset.tipo);break;
     case 'executarMigracao':executarMigracao();break;
     case 'baixarRelatorio':baixar(`relatorio-migracao_${carimbo()}.txt`,ultimoRelatorio,'text/plain;charset=utf-8');break;
     case 'usuarios':abrirUsuarios();break;
